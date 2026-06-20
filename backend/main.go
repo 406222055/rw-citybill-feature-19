@@ -19,13 +19,30 @@ import (
 )
 
 type OrderStatus string
+type Role string
 
 const (
 	StatusDraft     OrderStatus = "draft"
 	StatusSettled   OrderStatus = "settled"
 	StatusPaid      OrderStatus = "paid"
 	StatusCancelled OrderStatus = "cancelled"
+
+	RoleAdmin      Role = "admin"
+	RoleDispatcher Role = "dispatcher"
+	RoleFinance    Role = "finance"
 )
+
+var roleCustomerScope = map[Role][]string{
+	RoleAdmin:      nil,
+	RoleDispatcher: {"星河便利店", "快客超市", "美宜佳", "全家便利店"},
+	RoleFinance:    {"锦城生鲜", "百味食品", "鲜丰果园", "农鲜直配"},
+}
+
+var validRoles = map[Role]bool{
+	RoleAdmin:      true,
+	RoleDispatcher: true,
+	RoleFinance:    true,
+}
 
 type Order struct {
 	ID               string      `json:"id"`
@@ -211,6 +228,43 @@ func parseStatusFilter(r *http.Request) map[OrderStatus]bool {
 	return filter
 }
 
+func parseRole(r *http.Request) Role {
+	role := r.URL.Query().Get("role")
+	if role == "" {
+		role = r.Header.Get("X-Role")
+	}
+	if validRoles[Role(role)] {
+		return Role(role)
+	}
+	return RoleAdmin
+}
+
+func buildCustomerFilter(role Role) map[string]bool {
+	customers, ok := roleCustomerScope[role]
+	if !ok || customers == nil || len(customers) == 0 {
+		return nil
+	}
+	filter := make(map[string]bool, len(customers))
+	for _, c := range customers {
+		filter[c] = true
+	}
+	return filter
+}
+
+func orderInScope(order Order, customerFilter map[string]bool) bool {
+	if customerFilter == nil {
+		return true
+	}
+	return customerFilter[order.CustomerName]
+}
+
+func settlementInScope(settlement Settlement, customerFilter map[string]bool) bool {
+	if customerFilter == nil {
+		return true
+	}
+	return customerFilter[settlement.CustomerName]
+}
+
 func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -220,11 +274,16 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 	defer a.mu.Unlock()
 
 	statusFilter := parseStatusFilter(r)
+	role := parseRole(r)
+	customerFilter := buildCustomerFilter(role)
 
 	var totalOrders, draftOrders, settledOrders, paidOrders, cancelledOrders int
 	var receivable, paid int
 	for _, order := range a.data.Orders {
 		if statusFilter != nil && !statusFilter[order.Status] {
+			continue
+		}
+		if !orderInScope(order, customerFilter) {
 			continue
 		}
 		totalOrders++
@@ -242,7 +301,9 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 			cancelledOrders++
 		}
 	}
+	w.Header().Set("X-Current-Role", string(role))
 	writeJSON(w, http.StatusOK, map[string]any{
+		"role":            role,
 		"totalOrders":     totalOrders,
 		"draftOrders":     draftOrders,
 		"settledOrders":   settledOrders,
@@ -258,9 +319,14 @@ func (a *App) handleOrders(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		a.mu.Lock()
 		statusFilter := parseStatusFilter(r)
+		role := parseRole(r)
+		customerFilter := buildCustomerFilter(role)
 		orders := make([]Order, 0, len(a.data.Orders))
 		for _, order := range a.data.Orders {
 			if statusFilter != nil && !statusFilter[order.Status] {
+				continue
+			}
+			if !orderInScope(order, customerFilter) {
 				continue
 			}
 			orders = append(orders, order)
@@ -270,6 +336,7 @@ func (a *App) handleOrders(w http.ResponseWriter, r *http.Request) {
 		sort.Slice(orders, func(i, j int) bool {
 			return orders[i].CreatedAt.After(orders[j].CreatedAt)
 		})
+		w.Header().Set("X-Current-Role", string(role))
 		writeJSON(w, http.StatusOK, orders)
 	case http.MethodPost:
 		var req createOrderRequest
@@ -450,11 +517,21 @@ func (a *App) handleSettlements(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.mu.Lock()
-	settlements := ensureSlice(append([]Settlement(nil), a.data.Settlements...))
+	role := parseRole(r)
+	customerFilter := buildCustomerFilter(role)
+	settlements := make([]Settlement, 0, len(a.data.Settlements))
+	for _, s := range a.data.Settlements {
+		if !settlementInScope(s, customerFilter) {
+			continue
+		}
+		settlements = append(settlements, s)
+	}
+	settlements = ensureSlice(settlements)
 	a.mu.Unlock()
 	sort.Slice(settlements, func(i, j int) bool {
 		return settlements[i].CreatedAt.After(settlements[j].CreatedAt)
 	})
+	w.Header().Set("X-Current-Role", string(role))
 	writeJSON(w, http.StatusOK, settlements)
 }
 

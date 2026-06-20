@@ -5,6 +5,16 @@ const api = {
   auditLogs: "/api/audit-logs",
 };
 
+const ROLE_ADMIN = "admin";
+const ROLE_DISPATCHER = "dispatcher";
+const ROLE_FINANCE = "finance";
+
+const roleList = [
+  { key: ROLE_ADMIN, label: "管理员", hint: "全部订单" },
+  { key: ROLE_DISPATCHER, label: "调度员", hint: "零售客户" },
+  { key: ROLE_FINANCE, label: "财务", hint: "生鲜客户" },
+];
+
 const stateText = {
   draft: "待结算",
   settled: "待收款",
@@ -34,6 +44,7 @@ const vehicleText = {
   truck: "厢货",
 };
 
+let currentRole = ROLE_ADMIN;
 let currentFilter = FILTER_ALL;
 let cachedOrders = [];
 let cachedOverview = null;
@@ -60,6 +71,24 @@ function setUrlParam(key, value) {
   window.history.replaceState({}, "", url.toString());
 }
 
+function getRole() {
+  const stored = localStorage.getItem("citybill_role");
+  if (stored && roleList.find((r) => r.key === stored)) {
+    return stored;
+  }
+  return ROLE_ADMIN;
+}
+
+function setRole(role) {
+  if (!roleList.find((r) => r.key === role)) {
+    role = ROLE_ADMIN;
+  }
+  currentRole = role;
+  localStorage.setItem("citybill_role", role);
+  const select = document.querySelector("#roleSelect");
+  if (select) select.value = role;
+}
+
 function getStatusesFromFilter(filterKey) {
   if (filterKey === FILTER_RECEIVABLE) {
     return ["draft", "settled"];
@@ -68,13 +97,29 @@ function getStatusesFromFilter(filterKey) {
   return tab ? tab.statuses : null;
 }
 
-function buildStatusQuery(statuses) {
-  if (!statuses || statuses.length === 0) return "";
-  return statuses.map((s) => `status=${encodeURIComponent(s)}`).join("&");
+function buildQuery(params) {
+  const parts = [];
+  for (const [k, v] of Object.entries(params)) {
+    if (v === null || v === undefined || v === "") continue;
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(item)}`);
+      }
+    } else {
+      parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+    }
+  }
+  return parts.join("&");
+}
+
+function withRole(url) {
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}role=${encodeURIComponent(currentRole)}`;
 }
 
 async function request(url, options = {}) {
-  const res = await fetch(url, {
+  const fullUrl = withRole(url);
+  const res = await fetch(fullUrl, {
     headers: { "Content-Type": "application/json" },
     ...options,
   });
@@ -85,14 +130,37 @@ async function request(url, options = {}) {
   return data;
 }
 
+function renderRoleSelector() {
+  const select = document.querySelector("#roleSelect");
+  if (!select) return;
+  select.innerHTML = roleList
+    .map(
+      (r) =>
+        `<option value="${r.key}">${r.label}（${r.hint}）</option>`,
+    )
+    .join("");
+  select.value = currentRole;
+  select.addEventListener("change", (e) => {
+    switchRole(e.target.value);
+  });
+}
+
+async function switchRole(role) {
+  setRole(role);
+  await loadAll();
+}
+
 async function loadAll() {
   const filterFromUrl = getUrlParam("filter") || FILTER_ALL;
   currentFilter = filterFromUrl;
+  setRole(getRole());
+  renderRoleSelector();
 
   const statuses = getStatusesFromFilter(currentFilter);
-  const statusQuery = buildStatusQuery(statuses);
-  const ordersUrl = statusQuery ? `${api.orders}?${statusQuery}` : api.orders;
-  const overviewUrl = statusQuery ? `${api.overview}?${statusQuery}` : api.overview;
+  const query = buildQuery({ status: statuses });
+
+  const ordersUrl = query ? `${api.orders}?${query}` : api.orders;
+  const overviewUrl = query ? `${api.overview}?${query}` : api.overview;
 
   const [overview, orders, settlements, logs, fullOverview] = await Promise.all([
     request(overviewUrl),
@@ -213,9 +281,10 @@ async function applyFilter(filterKey) {
   setUrlParam("filter", filterKey === FILTER_ALL ? null : filterKey);
 
   const statuses = getStatusesFromFilter(filterKey);
-  const statusQuery = buildStatusQuery(statuses);
-  const ordersUrl = statusQuery ? `${api.orders}?${statusQuery}` : api.orders;
-  const overviewUrl = statusQuery ? `${api.overview}?${statusQuery}` : api.overview;
+  const query = buildQuery({ status: statuses });
+
+  const ordersUrl = query ? `${api.orders}?${query}` : api.orders;
+  const overviewUrl = query ? `${api.overview}?${query}` : api.overview;
 
   const [overview, orders] = await Promise.all([request(overviewUrl), request(ordersUrl)]);
   cachedOrders = orders;
