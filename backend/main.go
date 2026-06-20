@@ -28,43 +28,43 @@ const (
 )
 
 type Order struct {
-	ID             string      `json:"id"`
-	OrderNo        string      `json:"orderNo"`
-	CustomerName   string      `json:"customerName"`
-	Origin         string      `json:"origin"`
-	Destination    string      `json:"destination"`
-	VehicleType    string      `json:"vehicleType"`
-	DistanceKM     float64     `json:"distanceKm"`
-	WeightKG       float64     `json:"weightKg"`
-	Urgent         bool        `json:"urgent"`
-	Remark         string      `json:"remark"`
-	BaseFee        int         `json:"baseFee"`
-	DistanceFee    int         `json:"distanceFee"`
-	WeightFee      int         `json:"weightFee"`
-	UrgentFee      int         `json:"urgentFee"`
-	TotalFee       int         `json:"totalFee"`
-	Status         OrderStatus `json:"status"`
-	SettlementID   string      `json:"settlementId,omitempty"`
-	CreatedAt      time.Time   `json:"createdAt"`
-	SettledAt       *time.Time  `json:"settledAt,omitempty"`
-	PaidAt          *time.Time  `json:"paidAt,omitempty"`
-	CancelledAt     *time.Time  `json:"cancelledAt,omitempty"`
-	PaymentMethod   string      `json:"paymentMethod,omitempty"`
+	ID               string      `json:"id"`
+	OrderNo          string      `json:"orderNo"`
+	CustomerName     string      `json:"customerName"`
+	Origin           string      `json:"origin"`
+	Destination      string      `json:"destination"`
+	VehicleType      string      `json:"vehicleType"`
+	DistanceKM       float64     `json:"distanceKm"`
+	WeightKG         float64     `json:"weightKg"`
+	Urgent           bool        `json:"urgent"`
+	Remark           string      `json:"remark"`
+	BaseFee          int         `json:"baseFee"`
+	DistanceFee      int         `json:"distanceFee"`
+	WeightFee        int         `json:"weightFee"`
+	UrgentFee        int         `json:"urgentFee"`
+	TotalFee         int         `json:"totalFee"`
+	Status           OrderStatus `json:"status"`
+	SettlementID     string      `json:"settlementId,omitempty"`
+	CreatedAt        time.Time   `json:"createdAt"`
+	SettledAt        *time.Time  `json:"settledAt,omitempty"`
+	PaidAt           *time.Time  `json:"paidAt,omitempty"`
+	CancelledAt      *time.Time  `json:"cancelledAt,omitempty"`
+	PaymentMethod    string      `json:"paymentMethod,omitempty"`
 	SettlementRemark string      `json:"settlementRemark,omitempty"`
 }
 
 type Settlement struct {
-	ID            string    `json:"id"`
-	SettlementNo  string    `json:"settlementNo"`
-	OrderID       string    `json:"orderId"`
-	OrderNo       string    `json:"orderNo"`
-	CustomerName  string    `json:"customerName"`
-	ReceivableFee int       `json:"receivableFee"`
-	Status        string    `json:"status"`
-	CreatedAt     time.Time `json:"createdAt"`
+	ID            string     `json:"id"`
+	SettlementNo  string     `json:"settlementNo"`
+	OrderID       string     `json:"orderId"`
+	OrderNo       string     `json:"orderNo"`
+	CustomerName  string     `json:"customerName"`
+	ReceivableFee int        `json:"receivableFee"`
+	Status        string     `json:"status"`
+	CreatedAt     time.Time  `json:"createdAt"`
 	PaidAt        *time.Time `json:"paidAt,omitempty"`
-	PaymentMethod string    `json:"paymentMethod,omitempty"`
-	Remark        string    `json:"remark,omitempty"`
+	PaymentMethod string     `json:"paymentMethod,omitempty"`
+	Remark        string     `json:"remark,omitempty"`
 }
 
 type AuditLog struct {
@@ -131,7 +131,7 @@ func main() {
 	frontendDir := filepath.Clean(filepath.Join(filepath.Dir(exePath), "..", "frontend"))
 	mux.Handle("/", http.FileServer(http.Dir(frontendDir)))
 
-	addr := "127.0.0.1:8327"
+	addr := "127.0.0.1:8329"
 	log.Printf("city billing service listening on http://%s", addr)
 	if err := http.ListenAndServe(addr, withCORS(mux)); err != nil {
 		log.Fatal(err)
@@ -193,6 +193,24 @@ func newSeedOrder(orderNo, customer, origin, destination, vehicle string, distan
 	return order
 }
 
+func parseStatusFilter(r *http.Request) map[OrderStatus]bool {
+	values := r.URL.Query()["status"]
+	if len(values) == 0 {
+		return nil
+	}
+	filter := make(map[OrderStatus]bool)
+	for _, v := range values {
+		switch OrderStatus(v) {
+		case StatusDraft, StatusSettled, StatusPaid, StatusCancelled:
+			filter[OrderStatus(v)] = true
+		}
+	}
+	if len(filter) == 0 {
+		return nil
+	}
+	return filter
+}
+
 func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -201,9 +219,14 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	statusFilter := parseStatusFilter(r)
+
 	var totalOrders, draftOrders, settledOrders, paidOrders, cancelledOrders int
 	var receivable, paid int
 	for _, order := range a.data.Orders {
+		if statusFilter != nil && !statusFilter[order.Status] {
+			continue
+		}
 		totalOrders++
 		switch order.Status {
 		case StatusDraft:
@@ -234,7 +257,15 @@ func (a *App) handleOrders(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		a.mu.Lock()
-		orders := append([]Order(nil), a.data.Orders...)
+		statusFilter := parseStatusFilter(r)
+		orders := make([]Order, 0, len(a.data.Orders))
+		for _, order := range a.data.Orders {
+			if statusFilter != nil && !statusFilter[order.Status] {
+				continue
+			}
+			orders = append(orders, order)
+		}
+		orders = ensureSlice(orders)
 		a.mu.Unlock()
 		sort.Slice(orders, func(i, j int) bool {
 			return orders[i].CreatedAt.After(orders[j].CreatedAt)
@@ -406,13 +437,20 @@ func (a *App) cancelOrder(w http.ResponseWriter, orderID string) {
 	writeJSON(w, http.StatusOK, order)
 }
 
+func ensureSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
 func (a *App) handleSettlements(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	a.mu.Lock()
-	settlements := append([]Settlement(nil), a.data.Settlements...)
+	settlements := ensureSlice(append([]Settlement(nil), a.data.Settlements...))
 	a.mu.Unlock()
 	sort.Slice(settlements, func(i, j int) bool {
 		return settlements[i].CreatedAt.After(settlements[j].CreatedAt)
@@ -426,7 +464,7 @@ func (a *App) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.mu.Lock()
-	logs := append([]AuditLog(nil), a.data.AuditLogs...)
+	logs := ensureSlice(append([]AuditLog(nil), a.data.AuditLogs...))
 	a.mu.Unlock()
 	sort.Slice(logs, func(i, j int) bool {
 		return logs[i].CreatedAt.After(logs[j].CreatedAt)

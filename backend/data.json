@@ -35,11 +35,26 @@
       "weightFee": 6080,
       "urgentFee": 4281,
       "totalFee": 28065,
-      "status": "draft",
-      "createdAt": "2026-06-19T11:06:27.3801252+08:00"
+      "status": "settled",
+      "settlementId": "set-4d7238c1dcb9",
+      "createdAt": "2026-06-19T11:06:27.3801252+08:00",
+      "settledAt": "2026-06-20T12:03:13.5160679+08:00",
+      "settlementRemark": "前端确认生成结算单"
     }
   ],
-  "settlements": [],
+  "settlements": [
+    {
+      "id": "set-4d7238c1dcb9",
+      "settlementNo": "SET-20260620-120313-7900",
+      "orderId": "ord-d6287496e8a5",
+      "orderNo": "ORD-20260619-002",
+      "customerName": "锦城生鲜",
+      "receivableFee": 28065,
+      "status": "unpaid",
+      "createdAt": "2026-06-20T12:03:13.5160679+08:00",
+      "remark": "前端确认生成结算单"
+    }
+  ],
   "auditLogs": [
     {
       "id": "log-66d34e5b18f4",
@@ -54,6 +69,13 @@
       "action": "seed",
       "message": "初始化演示订单",
       "createdAt": "2026-06-19T11:06:27.3801252+08:00"
+    },
+    {
+      "id": "log-c000f71ed2cd",
+      "orderId": "ord-d6287496e8a5",
+      "action": "settle",
+      "message": "生成结算单 SET-20260620-120313-7900",
+      "createdAt": "2026-06-20T12:03:13.5160679+08:00"
     }
   ]
 }

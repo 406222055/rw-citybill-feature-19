@@ -12,17 +12,65 @@ const stateText = {
   cancelled: "已取消",
 };
 
+const FILTER_ALL = "all";
+const FILTER_DRAFT = "draft";
+const FILTER_SETTLED = "settled";
+const FILTER_PAID = "paid";
+const FILTER_CANCELLED = "cancelled";
+const FILTER_RECEIVABLE = "receivable";
+
+const filterTabs = [
+  { key: FILTER_ALL, label: "全部", statuses: null },
+  { key: FILTER_RECEIVABLE, label: "待结应收", statuses: ["draft", "settled"] },
+  { key: FILTER_DRAFT, label: "待结算", statuses: ["draft"] },
+  { key: FILTER_SETTLED, label: "待收款", statuses: ["settled"] },
+  { key: FILTER_PAID, label: "已收款", statuses: ["paid"] },
+  { key: FILTER_CANCELLED, label: "已取消", statuses: ["cancelled"] },
+];
+
 const vehicleText = {
   bike: "电动车",
   van: "面包车",
   truck: "厢货",
 };
 
+let currentFilter = FILTER_ALL;
+let cachedOrders = [];
+let cachedOverview = null;
+
 const money = (cent) => `¥${(cent / 100).toFixed(2)}`;
 
 function fmtTime(value) {
   if (!value) return "-";
   return new Date(value).toLocaleString("zh-CN", { hour12: false });
+}
+
+function getUrlParam(key) {
+  const params = new URLSearchParams(window.location.search);
+  return params.get(key);
+}
+
+function setUrlParam(key, value) {
+  const url = new URL(window.location.href);
+  if (value === null || value === undefined || value === "") {
+    url.searchParams.delete(key);
+  } else {
+    url.searchParams.set(key, value);
+  }
+  window.history.replaceState({}, "", url.toString());
+}
+
+function getStatusesFromFilter(filterKey) {
+  if (filterKey === FILTER_RECEIVABLE) {
+    return ["draft", "settled"];
+  }
+  const tab = filterTabs.find((t) => t.key === filterKey);
+  return tab ? tab.statuses : null;
+}
+
+function buildStatusQuery(statuses) {
+  if (!statuses || statuses.length === 0) return "";
+  return statuses.map((s) => `status=${encodeURIComponent(s)}`).join("&");
 }
 
 async function request(url, options = {}) {
@@ -38,38 +86,163 @@ async function request(url, options = {}) {
 }
 
 async function loadAll() {
-  const [overview, orders, settlements, logs] = await Promise.all([
-    request(api.overview),
-    request(api.orders),
+  const filterFromUrl = getUrlParam("filter") || FILTER_ALL;
+  currentFilter = filterFromUrl;
+
+  const statuses = getStatusesFromFilter(currentFilter);
+  const statusQuery = buildStatusQuery(statuses);
+  const ordersUrl = statusQuery ? `${api.orders}?${statusQuery}` : api.orders;
+  const overviewUrl = statusQuery ? `${api.overview}?${statusQuery}` : api.overview;
+
+  const [overview, orders, settlements, logs, fullOverview] = await Promise.all([
+    request(overviewUrl),
+    request(ordersUrl),
     request(api.settlements),
     request(api.auditLogs),
+    request(api.overview),
   ]);
-  renderStats(overview);
-  renderOrders(orders);
+
+  cachedOrders = orders;
+  cachedOverview = fullOverview;
+
+  renderStats(fullOverview);
+  renderFilterTabs();
+  renderOrders(orders, overview);
   renderSettlements(settlements);
   renderAuditLogs(logs);
 }
 
 function renderStats(data) {
-  const items = [
-    ["订单总数", data.totalOrders],
-    ["待结应收", money(data.receivableFee)],
-    ["已收金额", money(data.paidFee)],
-    ["待收订单", data.settledOrders],
+  const cards = [
+    {
+      label: "订单总数",
+      value: data.totalOrders,
+      display: data.totalOrders,
+      filter: FILTER_ALL,
+      color: "#2563eb",
+    },
+    {
+      label: "待结应收",
+      value: data.receivableFee,
+      display: money(data.receivableFee),
+      filter: FILTER_RECEIVABLE,
+      color: "#b7791f",
+    },
+    {
+      label: "已收金额",
+      value: data.paidFee,
+      display: money(data.paidFee),
+      filter: FILTER_PAID,
+      color: "#12805c",
+    },
+    {
+      label: "待收订单",
+      value: data.settledOrders,
+      display: data.settledOrders,
+      filter: FILTER_SETTLED,
+      color: "#c2410c",
+    },
   ];
-  document.querySelector("#stats").innerHTML = items
-    .map(([label, value]) => `<div class="stat"><span>${label}</span><strong>${value}</strong></div>`)
+
+  document.querySelector("#stats").innerHTML = cards
+    .map(
+      (c) => `
+        <div class="stat clickable" data-filter="${c.filter}" style="--accent:${c.color}">
+          <span>${c.label}</span>
+          <strong>${c.display}</strong>
+          <div class="stat-hint">点击查看列表 →</div>
+        </div>
+      `,
+    )
     .join("");
+
+  document.querySelectorAll("#stats .stat").forEach((el) => {
+    el.addEventListener("click", () => {
+      const filter = el.getAttribute("data-filter");
+      applyFilter(filter);
+      document.querySelector("#orders").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
 }
 
-function renderOrders(orders) {
-  document.querySelector("#orderCount").textContent = `${orders.length} 单`;
-  document.querySelector("#orderRows").innerHTML = orders
-    .map((order) => {
-      const canSettle = order.status === "draft";
-      const canPay = order.status === "settled";
-      const canCancel = order.status === "draft" || order.status === "settled";
-      return `
+function renderFilterTabs() {
+  const container = document.querySelector("#orderFilter");
+  if (!container) return;
+
+  container.innerHTML = filterTabs
+    .map((t) => {
+      const count = getCountForFilter(t.key);
+      const active = t.key === currentFilter ? "active" : "";
+      return `<button class="filter-tab ${active}" data-filter="${t.key}">
+        <span>${t.label}</span>
+        <em>${count}</em>
+      </button>`;
+    })
+    .join("");
+
+  container.querySelectorAll(".filter-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const filter = btn.getAttribute("data-filter");
+      applyFilter(filter);
+    });
+  });
+}
+
+function getCountForFilter(filterKey) {
+  if (!cachedOverview) return 0;
+  switch (filterKey) {
+    case FILTER_ALL:
+      return cachedOverview.totalOrders;
+    case FILTER_RECEIVABLE:
+      return cachedOverview.draftOrders + cachedOverview.settledOrders;
+    case FILTER_DRAFT:
+      return cachedOverview.draftOrders;
+    case FILTER_SETTLED:
+      return cachedOverview.settledOrders;
+    case FILTER_PAID:
+      return cachedOverview.paidOrders;
+    case FILTER_CANCELLED:
+      return cachedOverview.cancelledOrders;
+    default:
+      return 0;
+  }
+}
+
+async function applyFilter(filterKey) {
+  currentFilter = filterKey;
+  setUrlParam("filter", filterKey === FILTER_ALL ? null : filterKey);
+
+  const statuses = getStatusesFromFilter(filterKey);
+  const statusQuery = buildStatusQuery(statuses);
+  const ordersUrl = statusQuery ? `${api.orders}?${statusQuery}` : api.orders;
+  const overviewUrl = statusQuery ? `${api.overview}?${statusQuery}` : api.overview;
+
+  const [overview, orders] = await Promise.all([request(overviewUrl), request(ordersUrl)]);
+  cachedOrders = orders;
+
+  renderFilterTabs();
+  renderOrders(orders, overview);
+}
+
+function renderOrders(orders, overview) {
+  orders = orders || [];
+  const summary = buildSummary(orders);
+  const countEl = document.querySelector("#orderCount");
+  if (overview && currentFilter !== FILTER_ALL) {
+    countEl.textContent = `${orders.length} 单 · 合计 ${money(summary.totalFee)}`;
+  } else if (overview) {
+    countEl.textContent = `${orders.length} 单`;
+  }
+
+  document.querySelector("#orderRows").innerHTML =
+    orders.length === 0
+      ? `<tr><td colspan="6" class="empty">没有符合条件的订单</td></tr>`
+      : orders
+          .map((order) => {
+            const canSettle = order.status === "draft";
+            const canPay = order.status === "settled";
+            const canCancel = order.status === "draft" || order.status === "settled";
+            return `
         <tr>
           <td>
             <strong>${order.orderNo}</strong>
@@ -97,11 +270,18 @@ function renderOrders(orders) {
           </td>
         </tr>
       `;
-    })
-    .join("");
+          })
+          .join("");
+}
+
+function buildSummary(orders) {
+  let totalFee = 0;
+  for (const o of orders) totalFee += o.totalFee;
+  return { totalFee };
 }
 
 function renderSettlements(items) {
+  items = items || [];
   document.querySelector("#settlementList").innerHTML =
     items.length === 0
       ? `<p class="message">暂无结算单</p>`
@@ -122,6 +302,7 @@ function renderSettlements(items) {
 }
 
 function renderAuditLogs(items) {
+  items = items || [];
   document.querySelector("#auditList").innerHTML =
     items.length === 0
       ? `<p class="message">暂无记录</p>`
@@ -212,6 +393,10 @@ document.querySelector("#orderForm").addEventListener("submit", async (event) =>
   } catch (err) {
     msg.textContent = err.message;
   }
+});
+
+window.addEventListener("popstate", () => {
+  loadAll();
 });
 
 loadAll().catch((err) => {
